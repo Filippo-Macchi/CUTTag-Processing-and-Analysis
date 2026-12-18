@@ -1,0 +1,5 @@
+sample_id	display_name	mark	brand	expected_ptm	use_kmetstat	peak_class
+EXAMPLE_K27me3	K27me3	H3K27me3	ExampleAntibody	H3K27me3	1	broad
+EXAMPLE_K4me3	K4me3	H3K4me3	ExampleAntibody	H3K4me3	1	narrow
+EXAMPLE_K27ac	K27ac	H3K27ac	ExampleAntibody		0	narrow
+EXAMPLE_IgG	IgG	IgG	ExampleAntibody	none	1	broad

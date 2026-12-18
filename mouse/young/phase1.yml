@@ -1,0 +1,578 @@
+# Public research archive - mouse/young, phase 1.
+# Source reference: GRCm38 (mm10), Ensembl release 82.
+# Core analytical commands and scientific parameters are preserved from the source YAML.
+# Edit the paths and sample/IgG placeholders in the global section before execution.
+# Run phases 1 -> 2 -> optional 3; fastp-trimmed FASTQs are prerequisites.
+# Project-specific paths, sample IDs and sample selection have been replaced for public sharing.
+# Phase 1: sample-local processing through BAM/bedGraph/bigWig generation.
+# Run this first. Phase 2 assumes these outputs already exist in the same analysis tree.
+
+---
+# Required edits before first run:
+# 1) Fill metadata/sample_metadata.tsv with the real BioSAILs sample IDs.
+# 2) Update directory paths in global section as needed, especially indir, outdir, project_root, root_in_dir, and root_out_dir.
+# 3) Check kmetstat_count.py is present at the specified location.
+# 4) If your cluster uses a different deepTools module name, edit DEEPTOOLS_MODULE below.
+# 5) Set proper REFERENCE and ANNOTATION paths for your organism.
+# 6) Set CHROM_SIZES below to a valid 2-column chrom.sizes file for your genome build.
+
+global:
+  - indir: data/processed
+  - outdir: analysis_mouse_cut_and_tag
+  - bowtie2_align: '{$self->root_out_dir}/{$sample}/samtools_sort/{$sample}_bowtie2.sorted.bam'
+  - sample_rule: '(REPLACE_WITH_YOUNG_SAMPLE_REGEX)'
+  - by_sample_outdir: '1'
+  - find_by_dir: '1'
+  - jira_ticket: "cut-and-tag"
+  - root_in_dir: "data/processed"
+  - root_out_dir: "analysis_mouse_cut_and_tag"
+  - analysis_dir: "{$self->root_out_dir}/"
+  - library: 1
+  - project_root: '/EDIT/PROJECT_ROOT'
+  - sample_metadata: '{$self->project_root}/sample_metadata.tsv'
+  - kmetstat_barcodes: '{$self->project_root}/kmetstat_barcodes.tsv'
+  - kmetstat_script: '{$self->project_root}/kmetstat_count.py'
+  - kmetstat_dir: "{$self->root_out_dir}/{$sample}/kmetstat"
+  - fastp_dir: "{$self->root_in_dir}/{$sample}/fastp"
+  - TR1: "{$self->fastp_dir}/{$sample}_fastp_read1.fastq.gz"
+  - TR2: "{$self->fastp_dir}/{$sample}_fastp_read2.fastq.gz"
+  - bowtie2_tmp_dir: "{$self->root_out_dir}/{$sample}/tmp"
+  - picard_dir: "{$self->root_out_dir}/{$sample}/picard"
+  - samtools_keep_mapped_dir: "{$self->root_out_dir}/{$sample}/samtools_keep_mapped_reads"
+  - mapped_bam: "{$self->samtools_keep_mapped_dir}/{$sample}_mapped_pairs_bowtie2.bam"
+  - mapped_bam_coord: "{$self->samtools_keep_mapped_dir}/{$sample}_mapped_pairs_bowtie2.bam.sorted_coord.bam"
+  - mapped_bam_qname: "{$self->samtools_keep_mapped_dir}/{$sample}_mapped_pairs_bowtie2.bam.sorted_qname.bam"
+  - mapped_bam_bai: "{$self->samtools_keep_mapped_dir}/{$sample}_mapped_pairs_bowtie2.bam.sorted_coord.bam.bai"
+  - bedtools_dir: "{$self->root_out_dir}/{$sample}/bedtools"
+  - deeptools_dir: "{$self->root_out_dir}/{$sample}/deeptools"
+  - deeptools_gene_dir: "{$self->root_out_dir}/{$sample}/deeptools_gene"
+  - qc_dir: "{$self->root_out_dir}/qc"
+  - fragment_len_dir: "{$self->qc_dir}/fragmentLen"
+  - fragments_count_dir: "{$self->qc_dir}/fragmentsCount"
+  - DEEPTOOLS_MODULE: "deeptools/3.5.6"
+  - REFERENCE: '/EDIT/REFERENCES/Mus_musculus/GRCm38_mm10/bowtie2/mm10'
+  - ANNOTATION: '/EDIT/REFERENCES/Mus_musculus/GRCm38_Ensembl82/Mus_musculus.GRCm38.82.gtf'
+  - CHROM_SIZES: '/EDIT/REFERENCES/Mus_musculus/GRCm38_mm10/mm10.chrom.sizes'
+  - BINLEN: '500'
+  - HPC:
+      - module: gencore gencore_biosails
+      - commands_per_node: '1'
+      - cpus_per_task: '1'
+
+rules:
+  - kmetstat_counts:
+      local:
+        - outdir: '{$self->kmetstat_dir}'
+        - SCRIPT: '{$self->kmetstat_script}'
+        - METADATA: '{$self->sample_metadata}'
+        - BARCODES: '{$self->kmetstat_barcodes}'
+        - OUTPUT:
+            - '{$self->kmetstat_dir}/{$sample}.kmetstat_detail.tsv'
+            - '{$self->kmetstat_dir}/{$sample}.kmetstat_summary.tsv'
+            - '{$self->kmetstat_dir}/{$sample}.scale_support.txt'
+            - '{$self->kmetstat_dir}/{$sample}.scale_effective.txt'
+        - HPC:
+            - walltime: '08:00:00'
+            - mem: '100GB'
+            - cpus_per_task: '1'
+      process: |
+        #TASK tags={$sample}
+        module purge && \
+        module load all && \
+        module load gencore/2 && \
+        module load python/3.11.3 && \
+        mkdir -p {$self->kmetstat_dir} && \
+        python3 {$self->SCRIPT} \
+          --sample {$sample} \
+          --r1 {$self->TR1} \
+          --r2 {$self->TR2} \
+          --metadata {$self->METADATA} \
+          --barcodes {$self->BARCODES} \
+          --detail-out {$self->OUTPUT->[0]} \
+          --summary-out {$self->OUTPUT->[1]} \
+          --scale-out {$self->OUTPUT->[2]} \
+          --effective-scale-out {$self->OUTPUT->[3]}
+
+  - bowtie2:
+      local:
+        - OUTPUT: '{$self->outdir}/{$sample}_bowtie2.sam'
+        - HPC:
+            - walltime: '20:00:00'
+            - mem: 100GB
+            - cpus_per_task: '28'
+      process: |
+        #TASK tags={$sample}
+        module purge && \
+        module load all && \
+        module load gencore/2 && \
+        module load bowtie2/2.4.5 && \
+        bowtie2 \
+          --local \
+          --very-sensitive \
+          --no-mixed \
+          --no-discordant \
+          --phred33 \
+          -I 10 \
+          -X 700 \
+          -p 28 \
+          -x {$self->REFERENCE} \
+          -1 {$self->TR1} \
+          -2 {$self->TR2} \
+          -S {$self->OUTPUT} \
+          &> {$self->outdir}/{$sample}_bowtie2.txt
+
+  - samtools_view:
+      local:
+        - INPUT: '{$self->analysis_dir}/{$sample}/bowtie2/{$sample}_bowtie2.sam'
+        - OUTPUT: '{$self->outdir}/{$sample}_bowtie2.bam'
+        - HPC:
+            - deps: bowtie2
+            - walltime: '20:00:00'
+            - mem: 100GB
+            - cpus_per_task: '28'
+      process: |
+        #TASK tags={$sample}
+        module purge && \
+        module load all && \
+        module load gencore/2 && \
+        module load samtools/1.10 && \
+        samtools view \
+          -@ 28 \
+          -b \
+          {$self->INPUT} \
+          > {$self->OUTPUT}
+
+  - qc_fragment_length_raw:
+      local:
+        - outdir: '{$self->fragment_len_dir}'
+        - INPUT: '{$self->analysis_dir}/{$sample}/samtools_view/{$sample}_bowtie2.bam'
+        - OUTPUT: '{$self->fragment_len_dir}/{$sample}_fragmentLen_rawMapped.txt'
+        - HPC:
+            - deps: samtools_view
+            - walltime: '08:00:00'
+            - mem: '100GB'
+            - cpus_per_task: '28'
+      process: |
+        #TASK tags={$sample}
+        module purge && \
+        module load all && \
+        module load gencore/2 && \
+        module load samtools/1.10 && \
+        mkdir -p {$self->fragment_len_dir} && \
+        samtools view -F 0x04 -@ 28 {$self->INPUT} | \
+        awk 'function abs(x)\{return (x < 0 ? -x : x)\} \{print abs($9)\}' | \
+        sort -n | uniq -c | \
+        awk 'BEGIN\{OFS="\t"\} \{print $2, $1/2\}' > {$self->OUTPUT}
+
+  - samtools_sort:
+      local:
+        - INPUT: '{$self->analysis_dir}/{$sample}/samtools_view/{$sample}_bowtie2.bam'
+        - OUTPUT: '{$self->outdir}/{$sample}_bowtie2.sorted.bam'
+        - HPC:
+            - deps: samtools_view
+            - walltime: '14:00:00'
+            - mem: 100GB
+            - cpus_per_task: '28'
+      process: |
+        #TASK tags={$sample}
+        module purge && \
+        module load all && \
+        module load gencore/2 && \
+        module load samtools/1.10 && \
+        samtools sort \
+          -@ 28 \
+          -o {$self->OUTPUT} \
+          {$self->INPUT}
+
+  - picard_add_or_replace_groups:
+      local:
+        - outdir: '{$self->picard_dir}'
+        - INPUT: '{$self->bowtie2_align}'
+        - OUTPUT: '{$self->picard_dir}/{$sample}_rg.bam'
+        - ARGS: 'SORT_ORDER=coordinate RGID=1 RGLB={$self->library} RGPL=illumina RGPU=unit1 RGSM={$sample} RGCN=NYUAD'
+        - HPC:
+            - deps: samtools_sort
+            - walltime: '15:00:00'
+            - mem: 100GB
+            - cpus_per_task: '1'
+      process: |
+        #TASK tags={$sample}
+        mkdir -p {$self->picard_dir} && \
+        module purge && \
+        module load gencore && \
+        module load gencore_variant_detection && \
+        picard -Xmx80g AddOrReplaceReadGroups \
+          I={$self->INPUT} \
+          O={$self->OUTPUT} \
+          {$self->ARGS}
+
+  - picard_markdups:
+      local:
+        - outdir: '{$self->picard_dir}'
+        - INPUT: '{$self->picard_dir}/{$sample}_rg.bam'
+        - OUTPUT: '{$self->picard_dir}/{$sample}_dedup.bam'
+        - metrics_file: '{$self->picard_dir}/{$sample}_markDup_metrics_file.txt'
+        - HPC:
+            - deps: picard_add_or_replace_groups
+            - walltime: '16:00:00'
+            - mem: 100GB
+            - cpus_per_task: '1'
+      process: |
+        #TASK tags={$sample}
+        mkdir -p {$self->picard_dir} && \
+        module purge && \
+        module load gencore && \
+        module load gencore_variant_detection && \
+        picard -Xmx90g MarkDuplicates \
+          REMOVE_DUPLICATES=true \
+          M={$self->metrics_file} \
+          I={$self->INPUT} \
+          O={$self->OUTPUT} \
+          MAX_FILE_HANDLES_FOR_READ_ENDS_MAP=1000 \
+          TMP_DIR={$self->bowtie2_tmp_dir}
+
+  - samtools_keep_mapped_reads:
+      local:
+        - outdir: '{$self->samtools_keep_mapped_dir}'
+        - INPUT: '{$self->picard_dir}/{$sample}_dedup.bam'
+        - OUTPUT:
+            - '{$self->mapped_bam}'
+            - '{$self->mapped_bam_coord}'
+            - '{$self->mapped_bam_qname}'
+        - HPC:
+            - deps: picard_markdups
+            - walltime: '20:00:00'
+            - mem: 100GB
+            - cpus_per_task: '28'
+      process: |
+        #TASK tags={$sample}
+        mkdir -p {$self->samtools_keep_mapped_dir} && \
+        module purge && \
+        module load all && \
+        module load gencore/2 && \
+        module load samtools/1.10 && \
+        samtools view -@ 28 -b -F 0x04 {$self->INPUT} > {$self->OUTPUT->[0]} && \
+        samtools sort -@ 28 -o {$self->OUTPUT->[1]} {$self->OUTPUT->[0]} && \
+        samtools sort -@ 28 -n -o {$self->OUTPUT->[2]} {$self->OUTPUT->[0]}
+
+  - samtools_index:
+      local:
+        - outdir: '{$self->samtools_keep_mapped_dir}'
+        - INPUT: '{$self->mapped_bam_coord}'
+        - OUTPUT: '{$self->mapped_bam_bai}'
+        - HPC:
+            - deps: samtools_keep_mapped_reads
+            - walltime: '05:00:00'
+            - mem: '100GB'
+            - cpus_per_task: '1'
+      process: |
+        #TASK tags={$sample}
+        module purge && \
+        module load all && \
+        module load gencore/2 && \
+        module load samtools/1.10 && \
+        samtools index {$self->INPUT} {$self->OUTPUT}
+
+  - bedtools:
+      local:
+        - outdir: '{$self->bedtools_dir}'
+        - INPUT: '{$self->mapped_bam_qname}'
+        - OUTPUT: '{$self->bedtools_dir}/{$sample}_mapped_pairs_bowtie2.bed'
+        - HPC:
+            - deps: samtools_keep_mapped_reads
+            - walltime: '12:00:00'
+            - mem: '100GB'
+            - cpus_per_task: '1'
+      process: |
+        #TASK tags={$sample}
+        mkdir -p {$self->bedtools_dir} && \
+        module purge && \
+        module load all && \
+        module load gencore/3 && \
+        module load bedtools/2.31.1 && \
+        bedtools bamtobed -i {$self->INPUT} -bedpe > {$self->OUTPUT} && \
+        awk '$1==$4 && $6-$2 < 1000 \{print $0\}' {$self->OUTPUT} > {$self->OUTPUT}.clean.bed && \
+        cut -f 1,2,6 {$self->OUTPUT}.clean.bed | \
+        sort -k1,1V -k2,2n -k3,3n > {$self->OUTPUT}.fragments.bed && \
+        bedtools genomecov -bg -i {$self->OUTPUT}.fragments.bed -g {$self->CHROM_SIZES} > {$self->OUTPUT}.fragments.bedgraph
+
+  - qc_fragment_length_dedup:
+      local:
+        - outdir: '{$self->fragment_len_dir}'
+        - INPUT: "{$self->mapped_bam_coord}"
+        - OUTPUT: "{$self->fragment_len_dir}/{$sample}_fragmentLen_dedupMapped.txt"
+        - HPC:
+            - deps: samtools_keep_mapped_reads
+            - walltime: '08:00:00'
+            - mem: '100GB'
+            - cpus_per_task: '28'
+      process: |
+        #TASK tags={$sample}
+        module purge && \
+        module load all && \
+        module load gencore/2 && \
+        module load samtools/1.10 && \
+        mkdir -p {$self->fragment_len_dir} && \
+        samtools view -@ 28 {$self->INPUT} | \
+        awk 'function abs(x)\{return (x < 0 ? -x : x)\} \{print abs($9)\}' | \
+        sort -n | uniq -c | \
+        awk 'BEGIN\{OFS="\t"\} \{print $2, $1/2\}' > {$self->OUTPUT}
+
+  - qc_fragments_count_bin500:
+      local:
+        - outdir: '{$self->fragments_count_dir}'
+        - INPUT: '{$self->bedtools_dir}/{$sample}_mapped_pairs_bowtie2.bed.fragments.bed'
+        - OUTPUT: '{$self->fragments_count_dir}/{$sample}_bowtie2.fragmentsCount.bin500.bed'
+        - HPC:
+            - deps: bedtools
+            - walltime: '08:00:00'
+            - mem: '100GB'
+            - cpus_per_task: '1'
+      process: |
+        #TASK tags={$sample}
+        mkdir -p {$self->fragments_count_dir} && \
+        module purge && \
+        module load all && \
+        module load gencore/2 && \
+        awk -v w={$self->BINLEN} 'BEGIN\{OFS="\t"\} \{print $1, int(($2 + $3)/(2*w))*w + w/2\}' {$self->INPUT} | \
+        sort -k1,1V -k2,2n | uniq -c | \
+        awk 'BEGIN\{OFS="\t"\} \{print $2, $3, $1\}' | \
+        sort -k1,1V -k2,2n > {$self->OUTPUT}
+
+  - bamcoverage_raw:
+      local:
+        - outdir: '{$self->deeptools_dir}'
+        - INPUT: '{$self->mapped_bam_coord}'
+        - OUTPUT: '{$self->deeptools_dir}/{$sample}.raw.bw'
+        - HPC:
+            - deps: samtools_index
+            - walltime: '12:00:00'
+            - mem: '100GB'
+            - cpus_per_task: '28'
+      process: |
+        #TASK tags={$sample}
+        mkdir -p {$self->deeptools_dir} && \
+        module purge && \
+        module load all && \
+        module load gencore/3 && \
+        module load {$self->DEEPTOOLS_MODULE} && \
+        bamCoverage \
+          -b {$self->INPUT} \
+          -o {$self->OUTPUT} \
+          --normalizeUsing None \
+          -p 28
+
+  - bamcoverage_rpkm:
+      local:
+        - outdir: '{$self->deeptools_dir}'
+        - INPUT: '{$self->mapped_bam_coord}'
+        - OUTPUT: '{$self->deeptools_dir}/{$sample}.RPKM.bw'
+        - HPC:
+            - deps: samtools_index
+            - walltime: '12:00:00'
+            - mem: '100GB'
+            - cpus_per_task: '28'
+      process: |
+        #TASK tags={$sample}
+        mkdir -p {$self->deeptools_dir} && \
+        module purge && \
+        module load all && \
+        module load gencore/3 && \
+        module load {$self->DEEPTOOLS_MODULE} && \
+        bamCoverage \
+          -b {$self->INPUT} \
+          -o {$self->OUTPUT} \
+          --normalizeUsing RPKM \
+          -p 28
+
+  - bamcoverage_kmetstat:
+      local:
+        - outdir: '{$self->deeptools_dir}'
+        - INPUT: '{$self->mapped_bam_coord}'
+        - SCALE: '{$self->kmetstat_dir}/{$sample}.scale_effective.txt'
+        - OUTPUT: '{$self->deeptools_dir}/{$sample}.KMetStat.bw'
+        - HPC:
+            - deps: 'samtools_index,kmetstat_counts'
+            - walltime: '12:00:00'
+            - mem: '100GB'
+            - cpus_per_task: '28'
+      process: |
+        #TASK tags={$sample}
+        mkdir -p {$self->deeptools_dir} && \
+        module purge && \
+        module load all && \
+        module load gencore/3 && \
+        module load {$self->DEEPTOOLS_MODULE} && \
+        SCALE=$(cat {$self->SCALE}) && \
+        bamCoverage \
+          -b {$self->INPUT} \
+          -o {$self->OUTPUT} \
+          --normalizeUsing None \
+          --scaleFactor ${SCALE} \
+          -p 28
+
+  - deeptools_gene_raw_matrix:
+      local:
+        - outdir: '{$self->deeptools_gene_dir}'
+        - INPUT: '{$self->deeptools_dir}/{$sample}.raw.bw'
+        - OUTPUT: '{$self->deeptools_gene_dir}/{$sample}.gene.raw.matrix.mat.gz'
+        - HPC:
+            - deps: bamcoverage_raw
+            - walltime: '24:00:00'
+            - mem: '100GB'
+            - cpus_per_task: '28'
+      process: |
+        #TASK tags={$sample}
+        mkdir -p {$self->deeptools_gene_dir} && \
+        module purge && \
+        module load all && \
+        module load gencore/3 && \
+        module load {$self->DEEPTOOLS_MODULE} && \
+        test -s {$self->INPUT} && \
+        computeMatrix scale-regions \
+          -S {$self->INPUT} \
+          -R {$self->ANNOTATION} \
+          --transcriptID gene \
+          --transcript_id_designator gene_id \
+          --beforeRegionStartLength 3000 \
+          --regionBodyLength 5000 \
+          --afterRegionStartLength 3000 \
+          --skipZeros \
+          --samplesLabel raw \
+          -o {$self->OUTPUT} \
+          -p 28
+
+  - deeptools_gene_raw_heatmap:
+      local:
+        - outdir: '{$self->deeptools_gene_dir}'
+        - INPUT: '{$self->deeptools_gene_dir}/{$sample}.gene.raw.matrix.mat.gz'
+        - OUTPUT: '{$self->deeptools_gene_dir}/{$sample}.gene.raw.heatmap.pdf'
+        - HPC:
+            - deps: deeptools_gene_raw_matrix
+            - walltime: '05:00:00'
+            - mem: '100GB'
+            - cpus_per_task: '1'
+      process: |
+        #TASK tags={$sample}
+        mkdir -p {$self->deeptools_gene_dir} && \
+        module purge && \
+        module load all && \
+        module load gencore/3 && \
+        module load {$self->DEEPTOOLS_MODULE} && \
+        plotHeatmap \
+          -m {$self->INPUT} \
+          -out {$self->OUTPUT} \
+          --sortUsing sum \
+          --dpi 300 \
+          --colorMap RdYlBu_r
+
+  - deeptools_gene_rpkm_matrix:
+      local:
+        - outdir: '{$self->deeptools_gene_dir}'
+        - INPUT: '{$self->deeptools_dir}/{$sample}.RPKM.bw'
+        - OUTPUT: '{$self->deeptools_gene_dir}/{$sample}.gene.RPKM.matrix.mat.gz'
+        - HPC:
+            - deps: bamcoverage_rpkm
+            - walltime: '24:00:00'
+            - mem: '100GB'
+            - cpus_per_task: '28'
+      process: |
+        #TASK tags={$sample}
+        mkdir -p {$self->deeptools_gene_dir} && \
+        module purge && \
+        module load all && \
+        module load gencore/3 && \
+        module load {$self->DEEPTOOLS_MODULE} && \
+        test -s {$self->INPUT} && \
+        computeMatrix scale-regions \
+          -S {$self->INPUT} \
+          -R {$self->ANNOTATION} \
+          --transcriptID gene \
+          --transcript_id_designator gene_id \
+          --beforeRegionStartLength 3000 \
+          --regionBodyLength 5000 \
+          --afterRegionStartLength 3000 \
+          --skipZeros \
+          --samplesLabel RPKM \
+          -o {$self->OUTPUT} \
+          -p 28
+
+  - deeptools_gene_rpkm_heatmap:
+      local:
+        - outdir: '{$self->deeptools_gene_dir}'
+        - INPUT: '{$self->deeptools_gene_dir}/{$sample}.gene.RPKM.matrix.mat.gz'
+        - OUTPUT: '{$self->deeptools_gene_dir}/{$sample}.gene.RPKM.heatmap.pdf'
+        - HPC:
+            - deps: deeptools_gene_rpkm_matrix
+            - walltime: '05:00:00'
+            - mem: '100GB'
+            - cpus_per_task: '1'
+      process: |
+        #TASK tags={$sample}
+        mkdir -p {$self->deeptools_gene_dir} && \
+        module purge && \
+        module load all && \
+        module load gencore/3 && \
+        module load {$self->DEEPTOOLS_MODULE} && \
+        plotHeatmap \
+          -m {$self->INPUT} \
+          -out {$self->OUTPUT} \
+          --sortUsing sum \
+          --dpi 300 \
+          --colorMap RdYlBu_r
+
+  - deeptools_gene_kmetstat_matrix:
+      local:
+        - outdir: '{$self->deeptools_gene_dir}'
+        - INPUT: '{$self->deeptools_dir}/{$sample}.KMetStat.bw'
+        - OUTPUT: '{$self->deeptools_gene_dir}/{$sample}.gene.KMetStat.matrix.mat.gz'
+        - HPC:
+            - deps: bamcoverage_kmetstat
+            - walltime: '24:00:00'
+            - mem: '100GB'
+            - cpus_per_task: '28'
+      process: |
+        #TASK tags={$sample}
+        mkdir -p {$self->deeptools_gene_dir} && \
+        module purge && \
+        module load all && \
+        module load gencore/3 && \
+        module load {$self->DEEPTOOLS_MODULE} && \
+        test -s {$self->INPUT} && \
+        computeMatrix scale-regions \
+          -S {$self->INPUT} \
+          -R {$self->ANNOTATION} \
+          --transcriptID gene \
+          --transcript_id_designator gene_id \
+          --beforeRegionStartLength 3000 \
+          --regionBodyLength 5000 \
+          --afterRegionStartLength 3000 \
+          --skipZeros \
+          --samplesLabel KMetStat \
+          -o {$self->OUTPUT} \
+          -p 28
+
+  - deeptools_gene_kmetstat_heatmap:
+      local:
+        - outdir: '{$self->deeptools_gene_dir}'
+        - INPUT: '{$self->deeptools_gene_dir}/{$sample}.gene.KMetStat.matrix.mat.gz'
+        - OUTPUT: '{$self->deeptools_gene_dir}/{$sample}.gene.KMetStat.heatmap.pdf'
+        - HPC:
+            - deps: deeptools_gene_kmetstat_matrix
+            - walltime: '05:00:00'
+            - mem: '100GB'
+            - cpus_per_task: '1'
+      process: |
+        #TASK tags={$sample}
+        mkdir -p {$self->deeptools_gene_dir} && \
+        module purge && \
+        module load all && \
+        module load gencore/3 && \
+        module load {$self->DEEPTOOLS_MODULE} && \
+        plotHeatmap \
+          -m {$self->INPUT} \
+          -out {$self->OUTPUT} \
+          --sortUsing sum \
+          --dpi 300 \
+          --colorMap RdYlBu_r
+

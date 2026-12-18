@@ -1,0 +1,15 @@
+cff-version: 1.2.0
+message: "If you use these analysis files, please cite this repository release and the associated experimental paper where applicable."
+title: "CUTTag-Processing-and-Analysis"
+type: software
+authors:
+  - family-names: Macchi
+    given-names: Filippo
+version: 1.0.0
+license: MIT
+keywords:
+  - CUT&Tag
+  - BioSAILs
+  - K-MetStat
+  - IgG
+  - epigenomics

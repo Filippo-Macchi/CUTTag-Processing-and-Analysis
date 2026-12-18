@@ -1,0 +1,1170 @@
+# Public research archive - mouse/aged_24M, phase 2.
+# Source reference: GRCm38 (mm10), Ensembl release 82.
+# Core analytical commands and scientific parameters are preserved from the source YAML.
+# Edit the paths and sample/IgG placeholders in the global section before execution.
+# Run phases 1 -> 2 -> optional 3; fastp-trimmed FASTQs are prerequisites.
+# Project-specific paths, sample IDs and sample selection have been replaced for public sharing.
+# Phase 2: control-dependent subtraction tracks and peak calling.
+# Run this only after Phase 1 has completed successfully in the same analysis tree.
+
+---
+# Required edits before first run:
+# 1) Update directory paths in global section as needed, especially indir, outdir, and root_out_dir.
+# 2) Set igg_sample_id below to the single IgG sample_id included in this run.
+# 3) If your cluster uses a different deepTools module name, edit DEEPTOOLS_MODULE below.
+# 4) Set MACS2_GSIZE below for your organism (e.g. mm for mouse, hs for human, etc.) or use an approximate effective genome size number if not preset in MACS2. Calculation can be done as suggested here (https://deeptools.readthedocs.io/en/latest/content/feature/effectiveGenomeSize.html).
+# 5) Set proper ANNOTATION paths for your organism consistent with phase 1 outputs.
+# 6) Set CHROM_SIZES below to a valid 2-column chrom.sizes file for your genome build.
+
+global:
+  - indir: data/processed
+  - outdir: analysis_mouse_cut_and_tag_24M
+  - sample_rule: '(REPLACE_WITH_AGED_24M_SAMPLE_REGEX)'
+  - by_sample_outdir: '1'
+  - find_by_dir: '1'
+  - jira_ticket: "cut-and-tag"
+  - root_out_dir: "analysis_mouse_cut_and_tag_24M"
+  - samtools_keep_mapped_dir: "{$self->root_out_dir}/{$sample}/samtools_keep_mapped_reads"
+  - mapped_bam_coord: "{$self->samtools_keep_mapped_dir}/{$sample}_mapped_pairs_bowtie2.bam.sorted_coord.bam"
+  - bedtools_dir: "{$self->root_out_dir}/{$sample}/bedtools"
+  - seacr_dir: "{$self->root_out_dir}/{$sample}/seacr"
+  - macs2_dir: "{$self->root_out_dir}/{$sample}/macs2"
+  - deeptools_dir: "{$self->root_out_dir}/{$sample}/deeptools"
+  - deeptools_compare_gene_dir: "{$self->root_out_dir}/{$sample}/deeptools_compare_gene"
+  - deeptools_peakbeds_dir: "{$self->root_out_dir}/{$sample}/deeptools_peakbeds"
+  - deeptools_peaks_dir: "{$self->root_out_dir}/{$sample}/deeptools_peaks"
+  - igg_sample_id: 'REPLACE_WITH_AGED_24M_IGG_SAMPLE_ID'
+  - igg_mapped_bam_coord: "{$self->root_out_dir}/{$self->igg_sample_id}/samtools_keep_mapped_reads/{$self->igg_sample_id}_mapped_pairs_bowtie2.bam.sorted_coord.bam"
+  - igg_bedgraph: "{$self->root_out_dir}/{$self->igg_sample_id}/bedtools/{$self->igg_sample_id}_mapped_pairs_bowtie2.bed.fragments.bedgraph"
+  - igg_raw_bw: "{$self->root_out_dir}/{$self->igg_sample_id}/deeptools/{$self->igg_sample_id}.raw.bw"
+  - igg_rpkm_bw: "{$self->root_out_dir}/{$self->igg_sample_id}/deeptools/{$self->igg_sample_id}.RPKM.bw"
+  - igg_kmetstat_bw: "{$self->root_out_dir}/{$self->igg_sample_id}/deeptools/{$self->igg_sample_id}.KMetStat.bw"
+  - DEEPTOOLS_MODULE: "deeptools/3.5.6"
+  - KENTTOOLS_MODULE: "kent-tools/472"
+  - MACS2_GSIZE: 'mm'
+  - CHROM_SIZES: '/EDIT/REFERENCES/Mus_musculus/GRCm38_mm10/mm10.chrom.sizes'
+  - ANNOTATION: '/EDIT/REFERENCES/Mus_musculus/GRCm38_Ensembl82/Mus_musculus.GRCm38.82.gtf'
+  - HPC:
+      - module: gencore gencore_biosails
+      - commands_per_node: '1'
+      - cpus_per_task: '1'
+
+rules:
+- bigwig_compare_raw_subtract:
+    local:
+      - outdir: '{$self->deeptools_dir}'
+      - INPUT:
+          - '{$self->deeptools_dir}/{$sample}.raw.bw'
+          - '{$self->igg_raw_bw}'
+      - OUTPUT: '{$self->deeptools_dir}/{$sample}.raw.minusIgG.bw'
+      - HPC:
+          - walltime: '08:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '28'
+    process: |
+      #TASK tags={$sample}
+      SUBTRACT_BG={$self->deeptools_dir}/{$sample}.raw.minusIgG.subtract.bedgraph && \
+      FLOOR0_BG={$self->deeptools_dir}/{$sample}.raw.minusIgG.floor0.bedgraph && \
+      mkdir -p {$self->deeptools_dir} && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      module load {$self->KENTTOOLS_MODULE} && \
+      test -s {$self->INPUT->[0]} && \
+      test -s {$self->INPUT->[1]} && \
+      test -s {$self->CHROM_SIZES} && \
+      bigwigCompare \
+        -b1 {$self->INPUT->[0]} \
+        -b2 {$self->INPUT->[1]} \
+        --operation subtract \
+        --outFileFormat bedgraph \
+        -p 28 \
+        -o ${SUBTRACT_BG} && \
+      awk 'BEGIN\{OFS="\t"\} \{if ($4 < 0) $4 = 0; print $1, $2, $3, $4\}' ${SUBTRACT_BG} > ${FLOOR0_BG} && \
+      LC_ALL=C sort -k1,1 -k2,2n -o ${FLOOR0_BG} ${FLOOR0_BG} && \
+      bedGraphToBigWig \
+        ${FLOOR0_BG} \
+        {$self->CHROM_SIZES} \
+        {$self->OUTPUT}
+
+- bigwig_compare_rpkm_subtract:
+    local:
+      - outdir: '{$self->deeptools_dir}'
+      - INPUT:
+          - '{$self->deeptools_dir}/{$sample}.RPKM.bw'
+          - '{$self->igg_rpkm_bw}'
+      - OUTPUT: '{$self->deeptools_dir}/{$sample}.RPKM.minusIgG.bw'
+      - HPC:
+          - walltime: '08:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '28'
+    process: |
+      #TASK tags={$sample}
+      SUBTRACT_BG={$self->deeptools_dir}/{$sample}.RPKM.minusIgG.subtract.bedgraph && \
+      FLOOR0_BG={$self->deeptools_dir}/{$sample}.RPKM.minusIgG.floor0.bedgraph && \
+      mkdir -p {$self->deeptools_dir} && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      module load {$self->KENTTOOLS_MODULE} && \
+      test -s {$self->INPUT->[0]} && \
+      test -s {$self->INPUT->[1]} && \
+      test -s {$self->CHROM_SIZES} && \
+      bigwigCompare \
+        -b1 {$self->INPUT->[0]} \
+        -b2 {$self->INPUT->[1]} \
+        --operation subtract \
+        --outFileFormat bedgraph \
+        -p 28 \
+        -o ${SUBTRACT_BG} && \
+      awk 'BEGIN\{OFS="\t"\} \{if ($4 < 0) $4 = 0; print $1, $2, $3, $4\}' ${SUBTRACT_BG} > ${FLOOR0_BG} && \
+      LC_ALL=C sort -k1,1 -k2,2n -o ${FLOOR0_BG} ${FLOOR0_BG} && \
+      bedGraphToBigWig \
+        ${FLOOR0_BG} \
+        {$self->CHROM_SIZES} \
+        {$self->OUTPUT}
+
+- bigwig_compare_kmetstat_subtract:
+    local:
+      - outdir: '{$self->deeptools_dir}'
+      - INPUT:
+          - '{$self->deeptools_dir}/{$sample}.KMetStat.bw'
+          - '{$self->igg_kmetstat_bw}'
+      - OUTPUT: '{$self->deeptools_dir}/{$sample}.KMetStat.minusIgG.bw'
+      - HPC:
+          - walltime: '08:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '28'
+    process: |
+      #TASK tags={$sample}
+      SUBTRACT_BG={$self->deeptools_dir}/{$sample}.KMetStat.minusIgG.subtract.bedgraph && \
+      FLOOR0_BG={$self->deeptools_dir}/{$sample}.KMetStat.minusIgG.floor0.bedgraph && \
+      mkdir -p {$self->deeptools_dir} && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      module load {$self->KENTTOOLS_MODULE} && \
+      test -s {$self->INPUT->[0]} && \
+      test -s {$self->INPUT->[1]} && \
+      test -s {$self->CHROM_SIZES} && \
+      bigwigCompare \
+        -b1 {$self->INPUT->[0]} \
+        -b2 {$self->INPUT->[1]} \
+        --operation subtract \
+        --outFileFormat bedgraph \
+        -p 28 \
+        -o ${SUBTRACT_BG} && \
+      awk 'BEGIN\{OFS="\t"\} \{if ($4 < 0) $4 = 0; print $1, $2, $3, $4\}' ${SUBTRACT_BG} > ${FLOOR0_BG} && \
+      LC_ALL=C sort -k1,1 -k2,2n -o ${FLOOR0_BG} ${FLOOR0_BG} && \
+      bedGraphToBigWig \
+        ${FLOOR0_BG} \
+        {$self->CHROM_SIZES} \
+        {$self->OUTPUT}
+
+- seacr_norm:
+    local:
+      - outdir: '{$self->seacr_dir}'
+      - INPUT:
+          - '{$self->bedtools_dir}/{$sample}_mapped_pairs_bowtie2.bed.fragments.bedgraph'
+          - '{$self->igg_bedgraph}'
+      - PREFIX: '{$self->seacr_dir}/{$sample}_seacr_norm'
+      - OUTPUT:
+          - '{$self->seacr_dir}/{$sample}_seacr_norm.stringent.bed'
+          - '{$self->seacr_dir}/{$sample}_seacr_norm.relaxed.bed'
+      - HPC:
+          - walltime: '16:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '1'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->seacr_dir} && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load seacr/1.3 && \
+      module load bedtools/2.31.1 && \
+      STRINGENT_OUT={$self->OUTPUT->[0]} && \
+      RELAXED_OUT={$self->OUTPUT->[1]} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > "${STRINGENT_OUT}" && \
+        : > "${RELAXED_OUT}"; \
+      else \
+        test -s {$self->INPUT->[0]} && \
+        test -s {$self->INPUT->[1]} && \
+        SEACR_1.3.sh \
+          {$self->INPUT->[0]} \
+          {$self->INPUT->[1]} \
+          norm \
+          stringent \
+          {$self->PREFIX} && \
+        SEACR_1.3.sh \
+          {$self->INPUT->[0]} \
+          {$self->INPUT->[1]} \
+          norm \
+          relaxed \
+          {$self->PREFIX} && \
+        test -s "${STRINGENT_OUT}" && \
+        test -s "${RELAXED_OUT}"; \
+      fi
+
+- seacr_topfraction:
+    local:
+      - outdir: '{$self->seacr_dir}'
+      - INPUT: '{$self->bedtools_dir}/{$sample}_mapped_pairs_bowtie2.bed.fragments.bedgraph'
+      - PREFIX001: '{$self->seacr_dir}/{$sample}_seacr_top0.01'
+      - PREFIX005: '{$self->seacr_dir}/{$sample}_seacr_top0.05'
+      - OUTPUT:
+          - '{$self->seacr_dir}/{$sample}_seacr_top0.01.stringent.bed'
+          - '{$self->seacr_dir}/{$sample}_seacr_top0.05.relaxed.bed'
+      - HPC:
+          - walltime: '16:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '1'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->seacr_dir} && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load seacr/1.3 && \
+      module load bedtools/2.31.1 && \
+      TOP001_OUT={$self->OUTPUT->[0]} && \
+      TOP005_OUT={$self->OUTPUT->[1]} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > "${TOP001_OUT}" && \
+        : > "${TOP005_OUT}"; \
+      else \
+        test -s {$self->INPUT} && \
+        SEACR_1.3.sh \
+          {$self->INPUT} \
+          0.01 \
+          non \
+          stringent \
+          {$self->PREFIX001} && \
+        SEACR_1.3.sh \
+          {$self->INPUT} \
+          0.05 \
+          non \
+          relaxed \
+          {$self->PREFIX005} && \
+        test -s "${TOP001_OUT}" && \
+        test -s "${TOP005_OUT}"; \
+      fi
+
+- macs2broad:
+    local:
+      - outdir: '{$self->macs2_dir}'
+      - INPUT:
+          - '{$self->mapped_bam_coord}'
+          - '{$self->igg_mapped_bam_coord}'
+      - OUTPUT:
+          - '{$self->macs2_dir}/{$sample}_macs2_peak_broad0.1_peaks.broadPeak'
+          - '{$self->macs2_dir}/{$sample}_macs2Peakbroad_summary.txt'
+      - HPC:
+          - walltime: '16:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '1'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->macs2_dir} && \
+      module purge && \
+      module load all && \
+      module load gencore/2 && \
+      module load macs2/2.2.7.1 && \
+      FINAL_OUT={$self->OUTPUT->[0]} && \
+      SUMMARY_OUT={$self->OUTPUT->[1]} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > "${FINAL_OUT}" && \
+        : > "${SUMMARY_OUT}"; \
+      else \
+        test -s {$self->INPUT->[0]} && \
+        test -s {$self->INPUT->[1]} && \
+        macs2 callpeak \
+          -t {$self->INPUT->[0]} \
+          -c {$self->INPUT->[1]} \
+          -g {$self->MACS2_GSIZE} \
+          -f BAMPE \
+          -n {$sample}_macs2_peak_broad0.1 \
+          --outdir {$self->macs2_dir} \
+          --broad \
+          -B \
+          --SPMR \
+          --broad-cutoff 0.1 \
+          --keep-dup all \
+          2>"${SUMMARY_OUT}" && \
+        test -s "${FINAL_OUT}"; \
+      fi
+
+- macs2narrow:
+    local:
+      - outdir: '{$self->macs2_dir}'
+      - INPUT:
+          - '{$self->mapped_bam_coord}'
+          - '{$self->igg_mapped_bam_coord}'
+      - OUTPUT:
+          - '{$self->macs2_dir}/{$sample}_macs2_peak_narrow0.01_peaks.narrowPeak'
+          - '{$self->macs2_dir}/{$sample}_macs2Peaknarrow_summary.txt'
+          - '{$self->macs2_dir}/{$sample}_macs2_peak_narrow0.01_summits.bed'
+      - HPC:
+          - walltime: '16:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '1'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->macs2_dir} && \
+      module purge && \
+      module load all && \
+      module load gencore/2 && \
+      module load macs2/2.2.7.1 && \
+      FINAL_OUT={$self->OUTPUT->[0]} && \
+      SUMMARY_OUT={$self->OUTPUT->[1]} && \
+      SUMMIT_OUT={$self->OUTPUT->[2]} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > "${FINAL_OUT}" && \
+        : > "${SUMMARY_OUT}" && \
+        : > "${SUMMIT_OUT}"; \
+      else \
+        test -s {$self->INPUT->[0]} && \
+        test -s {$self->INPUT->[1]} && \
+        macs2 callpeak \
+          -t {$self->INPUT->[0]} \
+          -c {$self->INPUT->[1]} \
+          -g {$self->MACS2_GSIZE} \
+          -f BAMPE \
+          -n {$sample}_macs2_peak_narrow0.01 \
+          --outdir {$self->macs2_dir} \
+          -B \
+          --SPMR \
+          -q 0.01 \
+          --keep-dup all \
+          2>"${SUMMARY_OUT}" && \
+        test -s "${FINAL_OUT}" && \
+        test -s "${SUMMIT_OUT}"; \
+      fi
+
+- deeptools_compare_gene_raw_matrix:
+    local:
+      - outdir: '{$self->deeptools_compare_gene_dir}'
+      - INPUT:
+          - '{$self->deeptools_dir}/{$sample}.raw.bw'
+          - '{$self->igg_raw_bw}'
+          - '{$self->deeptools_dir}/{$sample}.raw.minusIgG.bw'
+      - OUTPUT: '{$self->deeptools_compare_gene_dir}/{$sample}.compare.raw.matrix.mat.gz'
+      - HPC:
+          - deps: bigwig_compare_raw_subtract
+          - walltime: '24:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '28'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_compare_gene_dir} && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT->[0]} && \
+        test -s {$self->INPUT->[1]} && \
+        test -s {$self->INPUT->[2]} && \
+        computeMatrix scale-regions \
+          -S {$self->INPUT->[0]} {$self->INPUT->[1]} {$self->INPUT->[2]} \
+          -R {$self->ANNOTATION} \
+          --transcriptID gene \
+          --transcript_id_designator gene_id \
+          --beforeRegionStartLength 3000 \
+          --regionBodyLength 5000 \
+          --afterRegionStartLength 3000 \
+          --skipZeros \
+          --samplesLabel sample IgG minusIgG \
+          -o {$self->OUTPUT} \
+          -p 28; \
+      fi
+
+- deeptools_compare_gene_raw_heatmap:
+    local:
+      - outdir: '{$self->deeptools_compare_gene_dir}'
+      - INPUT: '{$self->deeptools_compare_gene_dir}/{$sample}.compare.raw.matrix.mat.gz'
+      - OUTPUT: '{$self->deeptools_compare_gene_dir}/{$sample}.compare.raw.heatmap.pdf'
+      - HPC:
+          - deps: deeptools_compare_gene_raw_matrix
+          - walltime: '05:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '1'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_compare_gene_dir} && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT} && \
+        plotHeatmap \
+          -m {$self->INPUT} \
+          -out {$self->OUTPUT} \
+          --sortUsing sum \
+          --dpi 300 \
+          --colorMap RdYlBu_r; \
+      fi
+
+- deeptools_compare_gene_rpkm_matrix:
+    local:
+      - outdir: '{$self->deeptools_compare_gene_dir}'
+      - INPUT:
+          - '{$self->deeptools_dir}/{$sample}.RPKM.bw'
+          - '{$self->igg_rpkm_bw}'
+          - '{$self->deeptools_dir}/{$sample}.RPKM.minusIgG.bw'
+      - OUTPUT: '{$self->deeptools_compare_gene_dir}/{$sample}.compare.RPKM.matrix.mat.gz'
+      - HPC:
+          - deps: bigwig_compare_rpkm_subtract
+          - walltime: '24:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '28'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_compare_gene_dir} && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT->[0]} && \
+        test -s {$self->INPUT->[1]} && \
+        test -s {$self->INPUT->[2]} && \
+        computeMatrix scale-regions \
+          -S {$self->INPUT->[0]} {$self->INPUT->[1]} {$self->INPUT->[2]} \
+          -R {$self->ANNOTATION} \
+          --transcriptID gene \
+          --transcript_id_designator gene_id \
+          --beforeRegionStartLength 3000 \
+          --regionBodyLength 5000 \
+          --afterRegionStartLength 3000 \
+          --skipZeros \
+          --samplesLabel sample IgG minusIgG \
+          -o {$self->OUTPUT} \
+          -p 28; \
+      fi
+
+- deeptools_compare_gene_rpkm_heatmap:
+    local:
+      - outdir: '{$self->deeptools_compare_gene_dir}'
+      - INPUT: '{$self->deeptools_compare_gene_dir}/{$sample}.compare.RPKM.matrix.mat.gz'
+      - OUTPUT: '{$self->deeptools_compare_gene_dir}/{$sample}.compare.RPKM.heatmap.pdf'
+      - HPC:
+          - deps: deeptools_compare_gene_rpkm_matrix
+          - walltime: '05:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '1'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_compare_gene_dir} && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT} && \
+        plotHeatmap \
+          -m {$self->INPUT} \
+          -out {$self->OUTPUT} \
+          --sortUsing sum \
+          --dpi 300 \
+          --colorMap RdYlBu_r; \
+      fi
+
+- deeptools_compare_gene_kmetstat_matrix:
+    local:
+      - outdir: '{$self->deeptools_compare_gene_dir}'
+      - INPUT:
+          - '{$self->deeptools_dir}/{$sample}.KMetStat.bw'
+          - '{$self->igg_kmetstat_bw}'
+          - '{$self->deeptools_dir}/{$sample}.KMetStat.minusIgG.bw'
+      - OUTPUT: '{$self->deeptools_compare_gene_dir}/{$sample}.compare.KMetStat.matrix.mat.gz'
+      - HPC:
+          - deps: bigwig_compare_kmetstat_subtract
+          - walltime: '24:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '28'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_compare_gene_dir} && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT->[0]} && \
+        test -s {$self->INPUT->[1]} && \
+        test -s {$self->INPUT->[2]} && \
+        computeMatrix scale-regions \
+          -S {$self->INPUT->[0]} {$self->INPUT->[1]} {$self->INPUT->[2]} \
+          -R {$self->ANNOTATION} \
+          --transcriptID gene \
+          --transcript_id_designator gene_id \
+          --beforeRegionStartLength 3000 \
+          --regionBodyLength 5000 \
+          --afterRegionStartLength 3000 \
+          --skipZeros \
+          --samplesLabel sample IgG minusIgG \
+          -o {$self->OUTPUT} \
+          -p 28; \
+      fi
+
+- deeptools_compare_gene_kmetstat_heatmap:
+    local:
+      - outdir: '{$self->deeptools_compare_gene_dir}'
+      - INPUT: '{$self->deeptools_compare_gene_dir}/{$sample}.compare.KMetStat.matrix.mat.gz'
+      - OUTPUT: '{$self->deeptools_compare_gene_dir}/{$sample}.compare.KMetStat.heatmap.pdf'
+      - HPC:
+          - deps: deeptools_compare_gene_kmetstat_matrix
+          - walltime: '05:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '1'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_compare_gene_dir} && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT} && \
+        plotHeatmap \
+          -m {$self->INPUT} \
+          -out {$self->OUTPUT} \
+          --sortUsing sum \
+          --dpi 300 \
+          --colorMap RdYlBu_r; \
+      fi
+
+- peakbed_macs2_narrow:
+    local:
+      - outdir: '{$self->deeptools_peakbeds_dir}'
+      - INPUT: '{$self->macs2_dir}/{$sample}_macs2_peak_narrow0.01_summits.bed'
+      - OUTPUT: '{$self->deeptools_peakbeds_dir}/{$sample}.macs2_narrow.summit.bed'
+      - HPC:
+          - deps: macs2narrow
+          - walltime: '01:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '1'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_peakbeds_dir} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT} && \
+        cp {$self->INPUT} {$self->OUTPUT}; \
+      fi
+
+- peakbed_macs2_broad:
+    local:
+      - outdir: '{$self->deeptools_peakbeds_dir}'
+      - INPUT: '{$self->macs2_dir}/{$sample}_macs2_peak_broad0.1_peaks.broadPeak'
+      - OUTPUT: '{$self->deeptools_peakbeds_dir}/{$sample}.macs2_broad.midpoint.bed'
+      - HPC:
+          - deps: macs2broad
+          - walltime: '01:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '1'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_peakbeds_dir} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT} && \
+        awk 'BEGIN\{OFS="\t"\} \{ mid=int(($2+$3)/2); print $1, mid, mid+1 \}' {$self->INPUT} > {$self->OUTPUT}; \
+      fi
+
+- peakbed_seacr_stringent:
+    local:
+      - outdir: '{$self->deeptools_peakbeds_dir}'
+      - INPUT: '{$self->seacr_dir}/{$sample}_seacr_norm.stringent.bed'
+      - OUTPUT: '{$self->deeptools_peakbeds_dir}/{$sample}.seacr_stringent.midpoint.bed'
+      - HPC:
+          - deps: seacr_norm
+          - walltime: '01:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '1'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_peakbeds_dir} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT} && \
+        awk 'BEGIN\{OFS="\t"\} \{ split($6, summit, ":"); split(summit[2], region, "-"); midpoint=int((region[1] + region[2]) / 2); print summit[1], midpoint, midpoint + 1 \}' {$self->INPUT} > {$self->OUTPUT}; \
+      fi
+
+- peakbed_seacr_relaxed:
+    local:
+      - outdir: '{$self->deeptools_peakbeds_dir}'
+      - INPUT: '{$self->seacr_dir}/{$sample}_seacr_norm.relaxed.bed'
+      - OUTPUT: '{$self->deeptools_peakbeds_dir}/{$sample}.seacr_relaxed.midpoint.bed'
+      - HPC:
+          - deps: seacr_norm
+          - walltime: '01:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '1'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_peakbeds_dir} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT} && \
+        awk 'BEGIN\{OFS="\t"\} \{ split($6, summit, ":"); split(summit[2], region, "-"); midpoint=int((region[1] + region[2]) / 2); print summit[1], midpoint, midpoint + 1 \}' {$self->INPUT} > {$self->OUTPUT}; \
+      fi
+
+- deeptools_peak_macs2_narrow_raw_matrix:
+    local:
+      - outdir: '{$self->deeptools_peaks_dir}/macs2_narrow/raw'
+      - INPUT:
+          - '{$self->deeptools_dir}/{$sample}.raw.bw'
+          - '{$self->deeptools_peakbeds_dir}/{$sample}.macs2_narrow.summit.bed'
+      - OUTPUT: '{$self->deeptools_peaks_dir}/macs2_narrow/raw/{$sample}.macs2_narrow.raw.matrix.mat.gz'
+      - HPC:
+          - deps: peakbed_macs2_narrow
+          - walltime: '24:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '28'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_peaks_dir}/macs2_narrow/raw && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT->[0]} && \
+        test -s {$self->INPUT->[1]} && \
+        computeMatrix reference-point \
+          --referencePoint center \
+          -S {$self->INPUT->[0]} \
+          -R {$self->INPUT->[1]} \
+          -b 3000 \
+          -a 3000 \
+          --skipZeros \
+          --samplesLabel raw \
+          -o {$self->OUTPUT} \
+          -p 28; \
+      fi
+
+- deeptools_peak_macs2_narrow_raw_heatmap:
+    local:
+      - outdir: '{$self->deeptools_peaks_dir}/macs2_narrow/raw'
+      - INPUT: '{$self->deeptools_peaks_dir}/macs2_narrow/raw/{$sample}.macs2_narrow.raw.matrix.mat.gz'
+      - OUTPUT: '{$self->deeptools_peaks_dir}/macs2_narrow/raw/{$sample}.macs2_narrow.raw.heatmap.pdf'
+      - HPC:
+          - deps: deeptools_peak_macs2_narrow_raw_matrix
+          - walltime: '05:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '1'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_peaks_dir}/macs2_narrow/raw && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT} && \
+        plotHeatmap \
+          -m {$self->INPUT} \
+          -out {$self->OUTPUT} \
+          --sortUsing sum \
+          --dpi 300 \
+          --colorMap RdYlBu_r; \
+      fi
+
+- deeptools_peak_compare_macs2_narrow_raw_matrix:
+    local:
+      - outdir: '{$self->deeptools_peaks_dir}/macs2_narrow/raw'
+      - INPUT:
+          - '{$self->deeptools_dir}/{$sample}.raw.bw'
+          - '{$self->igg_raw_bw}'
+          - '{$self->deeptools_dir}/{$sample}.raw.minusIgG.bw'
+          - '{$self->deeptools_peakbeds_dir}/{$sample}.macs2_narrow.summit.bed'
+      - OUTPUT: '{$self->deeptools_peaks_dir}/macs2_narrow/raw/{$sample}.macs2_narrow.raw.compare.matrix.mat.gz'
+      - HPC:
+          - deps: peakbed_macs2_narrow,bigwig_compare_raw_subtract
+          - walltime: '24:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '28'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_peaks_dir}/macs2_narrow/raw && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT->[0]} && \
+        test -s {$self->INPUT->[1]} && \
+        test -s {$self->INPUT->[2]} && \
+        test -s {$self->INPUT->[3]} && \
+        computeMatrix reference-point \
+          --referencePoint center \
+          -S {$self->INPUT->[0]} {$self->INPUT->[1]} {$self->INPUT->[2]} \
+          -R {$self->INPUT->[3]} \
+          -b 3000 \
+          -a 3000 \
+          --skipZeros \
+          --samplesLabel sample IgG minusIgG \
+          -o {$self->OUTPUT} \
+          -p 28; \
+      fi
+
+- deeptools_peak_compare_macs2_narrow_raw_heatmap:
+    local:
+      - outdir: '{$self->deeptools_peaks_dir}/macs2_narrow/raw'
+      - INPUT: '{$self->deeptools_peaks_dir}/macs2_narrow/raw/{$sample}.macs2_narrow.raw.compare.matrix.mat.gz'
+      - OUTPUT: '{$self->deeptools_peaks_dir}/macs2_narrow/raw/{$sample}.macs2_narrow.raw.compare.heatmap.pdf'
+      - HPC:
+          - deps: deeptools_peak_compare_macs2_narrow_raw_matrix
+          - walltime: '05:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '1'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_peaks_dir}/macs2_narrow/raw && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT} && \
+        plotHeatmap \
+          -m {$self->INPUT} \
+          -out {$self->OUTPUT} \
+          --sortUsing sum \
+          --dpi 300 \
+          --colorMap RdYlBu_r; \
+      fi
+
+- deeptools_peak_macs2_broad_raw_matrix:
+    local:
+      - outdir: '{$self->deeptools_peaks_dir}/macs2_broad/raw'
+      - INPUT:
+          - '{$self->deeptools_dir}/{$sample}.raw.bw'
+          - '{$self->deeptools_peakbeds_dir}/{$sample}.macs2_broad.midpoint.bed'
+      - OUTPUT: '{$self->deeptools_peaks_dir}/macs2_broad/raw/{$sample}.macs2_broad.raw.matrix.mat.gz'
+      - HPC:
+          - deps: peakbed_macs2_broad
+          - walltime: '24:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '28'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_peaks_dir}/macs2_broad/raw && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT->[0]} && \
+        test -s {$self->INPUT->[1]} && \
+        computeMatrix reference-point \
+          --referencePoint center \
+          -S {$self->INPUT->[0]} \
+          -R {$self->INPUT->[1]} \
+          -b 3000 \
+          -a 3000 \
+          --skipZeros \
+          --samplesLabel raw \
+          -o {$self->OUTPUT} \
+          -p 28; \
+      fi
+
+- deeptools_peak_macs2_broad_raw_heatmap:
+    local:
+      - outdir: '{$self->deeptools_peaks_dir}/macs2_broad/raw'
+      - INPUT: '{$self->deeptools_peaks_dir}/macs2_broad/raw/{$sample}.macs2_broad.raw.matrix.mat.gz'
+      - OUTPUT: '{$self->deeptools_peaks_dir}/macs2_broad/raw/{$sample}.macs2_broad.raw.heatmap.pdf'
+      - HPC:
+          - deps: deeptools_peak_macs2_broad_raw_matrix
+          - walltime: '05:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '1'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_peaks_dir}/macs2_broad/raw && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT} && \
+        plotHeatmap \
+          -m {$self->INPUT} \
+          -out {$self->OUTPUT} \
+          --sortUsing sum \
+          --dpi 300 \
+          --colorMap RdYlBu_r; \
+      fi
+
+- deeptools_peak_compare_macs2_broad_raw_matrix:
+    local:
+      - outdir: '{$self->deeptools_peaks_dir}/macs2_broad/raw'
+      - INPUT:
+          - '{$self->deeptools_dir}/{$sample}.raw.bw'
+          - '{$self->igg_raw_bw}'
+          - '{$self->deeptools_dir}/{$sample}.raw.minusIgG.bw'
+          - '{$self->deeptools_peakbeds_dir}/{$sample}.macs2_broad.midpoint.bed'
+      - OUTPUT: '{$self->deeptools_peaks_dir}/macs2_broad/raw/{$sample}.macs2_broad.raw.compare.matrix.mat.gz'
+      - HPC:
+          - deps: peakbed_macs2_broad,bigwig_compare_raw_subtract
+          - walltime: '24:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '28'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_peaks_dir}/macs2_broad/raw && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT->[0]} && \
+        test -s {$self->INPUT->[1]} && \
+        test -s {$self->INPUT->[2]} && \
+        test -s {$self->INPUT->[3]} && \
+        computeMatrix reference-point \
+          --referencePoint center \
+          -S {$self->INPUT->[0]} {$self->INPUT->[1]} {$self->INPUT->[2]} \
+          -R {$self->INPUT->[3]} \
+          -b 3000 \
+          -a 3000 \
+          --skipZeros \
+          --samplesLabel sample IgG minusIgG \
+          -o {$self->OUTPUT} \
+          -p 28; \
+      fi
+
+- deeptools_peak_compare_macs2_broad_raw_heatmap:
+    local:
+      - outdir: '{$self->deeptools_peaks_dir}/macs2_broad/raw'
+      - INPUT: '{$self->deeptools_peaks_dir}/macs2_broad/raw/{$sample}.macs2_broad.raw.compare.matrix.mat.gz'
+      - OUTPUT: '{$self->deeptools_peaks_dir}/macs2_broad/raw/{$sample}.macs2_broad.raw.compare.heatmap.pdf'
+      - HPC:
+          - deps: deeptools_peak_compare_macs2_broad_raw_matrix
+          - walltime: '05:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '1'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_peaks_dir}/macs2_broad/raw && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT} && \
+        plotHeatmap \
+          -m {$self->INPUT} \
+          -out {$self->OUTPUT} \
+          --sortUsing sum \
+          --dpi 300 \
+          --colorMap RdYlBu_r; \
+      fi
+
+- deeptools_peak_seacr_stringent_raw_matrix:
+    local:
+      - outdir: '{$self->deeptools_peaks_dir}/seacr_stringent/raw'
+      - INPUT:
+          - '{$self->deeptools_dir}/{$sample}.raw.bw'
+          - '{$self->deeptools_peakbeds_dir}/{$sample}.seacr_stringent.midpoint.bed'
+      - OUTPUT: '{$self->deeptools_peaks_dir}/seacr_stringent/raw/{$sample}.seacr_stringent.raw.matrix.mat.gz'
+      - HPC:
+          - deps: peakbed_seacr_stringent
+          - walltime: '24:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '28'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_peaks_dir}/seacr_stringent/raw && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT->[0]} && \
+        test -s {$self->INPUT->[1]} && \
+        computeMatrix reference-point \
+          --referencePoint center \
+          -S {$self->INPUT->[0]} \
+          -R {$self->INPUT->[1]} \
+          -b 3000 \
+          -a 3000 \
+          --skipZeros \
+          --samplesLabel raw \
+          -o {$self->OUTPUT} \
+          -p 28; \
+      fi
+
+- deeptools_peak_seacr_stringent_raw_heatmap:
+    local:
+      - outdir: '{$self->deeptools_peaks_dir}/seacr_stringent/raw'
+      - INPUT: '{$self->deeptools_peaks_dir}/seacr_stringent/raw/{$sample}.seacr_stringent.raw.matrix.mat.gz'
+      - OUTPUT: '{$self->deeptools_peaks_dir}/seacr_stringent/raw/{$sample}.seacr_stringent.raw.heatmap.pdf'
+      - HPC:
+          - deps: deeptools_peak_seacr_stringent_raw_matrix
+          - walltime: '05:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '1'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_peaks_dir}/seacr_stringent/raw && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT} && \
+        plotHeatmap \
+          -m {$self->INPUT} \
+          -out {$self->OUTPUT} \
+          --sortUsing sum \
+          --dpi 300 \
+          --colorMap RdYlBu_r; \
+      fi
+
+- deeptools_peak_compare_seacr_stringent_raw_matrix:
+    local:
+      - outdir: '{$self->deeptools_peaks_dir}/seacr_stringent/raw'
+      - INPUT:
+          - '{$self->deeptools_dir}/{$sample}.raw.bw'
+          - '{$self->igg_raw_bw}'
+          - '{$self->deeptools_dir}/{$sample}.raw.minusIgG.bw'
+          - '{$self->deeptools_peakbeds_dir}/{$sample}.seacr_stringent.midpoint.bed'
+      - OUTPUT: '{$self->deeptools_peaks_dir}/seacr_stringent/raw/{$sample}.seacr_stringent.raw.compare.matrix.mat.gz'
+      - HPC:
+          - deps: peakbed_seacr_stringent,bigwig_compare_raw_subtract
+          - walltime: '24:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '28'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_peaks_dir}/seacr_stringent/raw && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT->[0]} && \
+        test -s {$self->INPUT->[1]} && \
+        test -s {$self->INPUT->[2]} && \
+        test -s {$self->INPUT->[3]} && \
+        computeMatrix reference-point \
+          --referencePoint center \
+          -S {$self->INPUT->[0]} {$self->INPUT->[1]} {$self->INPUT->[2]} \
+          -R {$self->INPUT->[3]} \
+          -b 3000 \
+          -a 3000 \
+          --skipZeros \
+          --samplesLabel sample IgG minusIgG \
+          -o {$self->OUTPUT} \
+          -p 28; \
+      fi
+
+- deeptools_peak_compare_seacr_stringent_raw_heatmap:
+    local:
+      - outdir: '{$self->deeptools_peaks_dir}/seacr_stringent/raw'
+      - INPUT: '{$self->deeptools_peaks_dir}/seacr_stringent/raw/{$sample}.seacr_stringent.raw.compare.matrix.mat.gz'
+      - OUTPUT: '{$self->deeptools_peaks_dir}/seacr_stringent/raw/{$sample}.seacr_stringent.raw.compare.heatmap.pdf'
+      - HPC:
+          - deps: deeptools_peak_compare_seacr_stringent_raw_matrix
+          - walltime: '05:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '1'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_peaks_dir}/seacr_stringent/raw && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT} && \
+        plotHeatmap \
+          -m {$self->INPUT} \
+          -out {$self->OUTPUT} \
+          --sortUsing sum \
+          --dpi 300 \
+          --colorMap RdYlBu_r; \
+      fi
+
+- deeptools_peak_seacr_relaxed_raw_matrix:
+    local:
+      - outdir: '{$self->deeptools_peaks_dir}/seacr_relaxed/raw'
+      - INPUT:
+          - '{$self->deeptools_dir}/{$sample}.raw.bw'
+          - '{$self->deeptools_peakbeds_dir}/{$sample}.seacr_relaxed.midpoint.bed'
+      - OUTPUT: '{$self->deeptools_peaks_dir}/seacr_relaxed/raw/{$sample}.seacr_relaxed.raw.matrix.mat.gz'
+      - HPC:
+          - deps: peakbed_seacr_relaxed
+          - walltime: '24:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '28'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_peaks_dir}/seacr_relaxed/raw && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT->[0]} && \
+        test -s {$self->INPUT->[1]} && \
+        computeMatrix reference-point \
+          --referencePoint center \
+          -S {$self->INPUT->[0]} \
+          -R {$self->INPUT->[1]} \
+          -b 3000 \
+          -a 3000 \
+          --skipZeros \
+          --samplesLabel raw \
+          -o {$self->OUTPUT} \
+          -p 28; \
+      fi
+
+- deeptools_peak_seacr_relaxed_raw_heatmap:
+    local:
+      - outdir: '{$self->deeptools_peaks_dir}/seacr_relaxed/raw'
+      - INPUT: '{$self->deeptools_peaks_dir}/seacr_relaxed/raw/{$sample}.seacr_relaxed.raw.matrix.mat.gz'
+      - OUTPUT: '{$self->deeptools_peaks_dir}/seacr_relaxed/raw/{$sample}.seacr_relaxed.raw.heatmap.pdf'
+      - HPC:
+          - deps: deeptools_peak_seacr_relaxed_raw_matrix
+          - walltime: '05:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '1'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_peaks_dir}/seacr_relaxed/raw && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT} && \
+        plotHeatmap \
+          -m {$self->INPUT} \
+          -out {$self->OUTPUT} \
+          --sortUsing sum \
+          --dpi 300 \
+          --colorMap RdYlBu_r; \
+      fi
+
+- deeptools_peak_compare_seacr_relaxed_raw_matrix:
+    local:
+      - outdir: '{$self->deeptools_peaks_dir}/seacr_relaxed/raw'
+      - INPUT:
+          - '{$self->deeptools_dir}/{$sample}.raw.bw'
+          - '{$self->igg_raw_bw}'
+          - '{$self->deeptools_dir}/{$sample}.raw.minusIgG.bw'
+          - '{$self->deeptools_peakbeds_dir}/{$sample}.seacr_relaxed.midpoint.bed'
+      - OUTPUT: '{$self->deeptools_peaks_dir}/seacr_relaxed/raw/{$sample}.seacr_relaxed.raw.compare.matrix.mat.gz'
+      - HPC:
+          - deps: peakbed_seacr_relaxed,bigwig_compare_raw_subtract
+          - walltime: '24:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '28'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_peaks_dir}/seacr_relaxed/raw && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT->[0]} && \
+        test -s {$self->INPUT->[1]} && \
+        test -s {$self->INPUT->[2]} && \
+        test -s {$self->INPUT->[3]} && \
+        computeMatrix reference-point \
+          --referencePoint center \
+          -S {$self->INPUT->[0]} {$self->INPUT->[1]} {$self->INPUT->[2]} \
+          -R {$self->INPUT->[3]} \
+          -b 3000 \
+          -a 3000 \
+          --skipZeros \
+          --samplesLabel sample IgG minusIgG \
+          -o {$self->OUTPUT} \
+          -p 28; \
+      fi
+
+- deeptools_peak_compare_seacr_relaxed_raw_heatmap:
+    local:
+      - outdir: '{$self->deeptools_peaks_dir}/seacr_relaxed/raw'
+      - INPUT: '{$self->deeptools_peaks_dir}/seacr_relaxed/raw/{$sample}.seacr_relaxed.raw.compare.matrix.mat.gz'
+      - OUTPUT: '{$self->deeptools_peaks_dir}/seacr_relaxed/raw/{$sample}.seacr_relaxed.raw.compare.heatmap.pdf'
+      - HPC:
+          - deps: deeptools_peak_compare_seacr_relaxed_raw_matrix
+          - walltime: '05:00:00'
+          - mem: '100GB'
+          - cpus_per_task: '1'
+    process: |
+      #TASK tags={$sample}
+      mkdir -p {$self->deeptools_peaks_dir}/seacr_relaxed/raw && \
+      module purge && \
+      module load all && \
+      module load gencore/3 && \
+      module load {$self->DEEPTOOLS_MODULE} && \
+      if [ "{$sample}" = "{$self->igg_sample_id}" ]; then \
+        : > {$self->OUTPUT}; \
+      else \
+        test -s {$self->INPUT} && \
+        plotHeatmap \
+          -m {$self->INPUT} \
+          -out {$self->OUTPUT} \
+          --sortUsing sum \
+          --dpi 300 \
+          --colorMap RdYlBu_r; \
+      fi
+
