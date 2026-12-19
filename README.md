@@ -57,7 +57,7 @@ CITATION.cff            repository citation metadata
 | Mouse, aged (24 months) | *Mus musculus* GRCm38/mm10 | Ensembl release 82 GTF | `mm` |
 | Zebrafish, ctrl | *Danio rerio* GRCz10/danRer10 | Ensembl release 84 GTF | numerical value in phase 2 |
 | Zebrafish, hUHRF1highs | GRCz10/danRer10 | Ensembl release 84 GTF | numerical value in phase 2 |
-| Octopus | *Octopus bimaculoides* CurrBio v2.1.2 | CurrBio gene GTF | numerical value in phase 2 |
+| Octopus | *Octopus bimaculoides* CurrBio v2.1.2, ASM4686630v1, [Current Biology (2025)](https://doi.org/10.1016/j.cub.2025.01.005); [Zenodo repository v2.2](https://doi.org/10.5281/zenodo.15685677) | CurrBio gene GTF, ASM4686630v1, [Current Biology (2025)](https://doi.org/10.1016/j.cub.2025.01.005); [Zenodo repository v2.2](https://doi.org/10.5281/zenodo.15685677) | numerical value in phase 2 |
 
 The genome names, GTF release labels, MACS2 effective-genome-size settings, and biological processing steps are retained in the YAML files. **Absolute file paths are illustrative placeholders**; they are not download locations. Both mouse cohorts and both zebrafish cohorts retain distinct sample-selection and single-IgG configuration placeholders.
 
